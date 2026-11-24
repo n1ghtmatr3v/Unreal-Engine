@@ -16,6 +16,7 @@
 #include "Engine/Engine.h"
 #include "GameFramework/PlayerController.h"
 #include "ThirdPersonGame.h"
+#include "Perception/AISense_Hearing.h"
 
 AThirdPersonGameCharacter::AThirdPersonGameCharacter()
 {
@@ -102,6 +103,13 @@ void AThirdPersonGameCharacter::Tick(float DeltaSeconds)
 	{
 		Stamina = FMath::Max(0.0f, Stamina - StaminaDrainRate * DeltaSeconds);
 
+		NextSprintNoise -= DeltaSeconds;
+		if (NextSprintNoise <= 0.0f && GetVelocity().SizeSquared2D() >= FMath::Square(250.0f) && GetCharacterMovement()->IsMovingOnGround())
+		{
+			UAISense_Hearing::ReportNoiseEvent(this, GetActorLocation(), 1.0f, this, 1750.0f, TEXT("Sprint"));
+			NextSprintNoise = 0.45f;
+		}
+
 		if (Stamina <= 0.0f)
 		{
 			bStaminaExhausted = true;
@@ -163,6 +171,7 @@ void AThirdPersonGameCharacter::StartSprint()
 {
 	if (!bStaminaExhausted && Stamina > 0.0f)
 	{
+		NextSprintNoise = 0.0f;
 		SetSprinting(true);
 	}
 }

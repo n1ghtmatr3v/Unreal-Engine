@@ -93,6 +93,7 @@ protected:
 
 	/** Prevents sprint from restarting before the key is released after exhaustion */
 	bool bStaminaExhausted = false;
+	float NextSprintNoise = 0.0f;
 
 public:
 
