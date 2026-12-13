@@ -1,9 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ThirdPersonGameCharacter.h"
+#include "HomeworkFire.h"
 #include "Engine/LocalPlayer.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "GameFramework/Controller.h"
@@ -14,9 +17,14 @@
 #include "InputMappingContext.h"
 #include "InputCoreTypes.h"
 #include "Engine/Engine.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "ThirdPersonGame.h"
 #include "Perception/AISense_Hearing.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "UObject/ConstructorHelpers.h"
 
 AThirdPersonGameCharacter::AThirdPersonGameCharacter()
 {
@@ -54,6 +62,40 @@ AThirdPersonGameCharacter::AThirdPersonGameCharacter()
 	FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
 	FollowCamera->bUsePawnControlRotation = false;
 
+	TorchHandle = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("TorchHandle"));
+	TorchHandle->SetupAttachment(RootComponent);
+	TorchHandle->SetRelativeLocation(FVector(30, 47, 21));
+	TorchHandle->SetRelativeRotation(FRotator(12, 0, -8));
+	TorchHandle->SetRelativeScale3D(FVector(0.10, 0.10, 0.55));
+	TorchHandle->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	TorchHandle->SetCanEverAffectNavigation(false);
+
+	TorchFlame = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("TorchFlame"));
+	TorchFlame->SetupAttachment(TorchHandle);
+	TorchFlame->SetRelativeLocation(FVector(0, 0, 59));
+	TorchFlame->SetRelativeScale3D(FVector(2.0, 2.0, 0.49));
+	TorchFlame->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	TorchFlame->SetCanEverAffectNavigation(false);
+	TorchFlame->SetCastShadow(false);
+
+	TorchLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("TorchLight"));
+	TorchLight->SetupAttachment(TorchHandle);
+	TorchLight->SetRelativeLocation(FVector(0, 0, 75));
+	TorchLight->SetMobility(EComponentMobility::Movable);
+	TorchLight->SetIntensityUnits(ELightUnits::Lumens);
+	TorchLight->SetLightColor(FLinearColor(1.0f, 0.46f, 0.15f));
+	TorchLight->SetSourceRadius(9.0f);
+	TorchLight->SetVisibility(false);
+
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> HandleAsset(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> FlameAsset(TEXT("/Engine/BasicShapes/Cone.Cone"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> Metal(TEXT("/Game/Homework3/Materials/M_BrazierMetal.M_BrazierMetal"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> Glow(TEXT("/Game/Homework3/Materials/M_FireGlow.M_FireGlow"));
+	TorchHandle->SetStaticMesh(HandleAsset.Object);
+	TorchHandle->SetMaterial(0, Metal.Object);
+	TorchFlame->SetStaticMesh(FlameAsset.Object);
+	TorchFlame->SetMaterial(0, Glow.Object);
+
 	Stamina = MaxStamina;
 
 	// Note: The skeletal mesh and anim blueprint references on the Mesh component (inherited from Character) 
@@ -71,15 +113,20 @@ void AThirdPersonGameCharacter::PostInitializeComponents()
 
 	InteractionAction = NewObject<UInputAction>(this, TEXT("IA_Interaction"));
 	InteractionAction->ValueType = EInputActionValueType::Boolean;
+	TorchAction = NewObject<UInputAction>(this, TEXT("IA_Torch"));
+	TorchAction->ValueType = EInputActionValueType::Boolean;
 
 	HomeworkMappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Homework"));
 	HomeworkMappingContext->MapKey(SprintAction, EKeys::LeftShift);
 	HomeworkMappingContext->MapKey(InteractionAction, EKeys::E);
+	HomeworkMappingContext->MapKey(TorchAction, EKeys::F);
 }
 
 void AThirdPersonGameCharacter::BeginPlay()
 {
 	Super::BeginPlay();
+	TorchMaterial = TorchFlame->CreateDynamicMaterialInstance(0);
+	UpdateTorchVisuals();
 
 	if (APlayerController* PlayerController = Cast<APlayerController>(Controller))
 	{
@@ -98,6 +145,13 @@ void AThirdPersonGameCharacter::BeginPlay()
 void AThirdPersonGameCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+
+	if (bTorchLit)
+	{
+		TorchFuel = FMath::Max(0.0f, TorchFuel - DeltaSeconds);
+		bTorchLit = TorchFuel > 0.0f;
+		UpdateTorchVisuals();
+	}
 
 	if (bIsSprinting)
 	{
@@ -121,13 +175,22 @@ void AThirdPersonGameCharacter::Tick(float DeltaSeconds)
 		Stamina = FMath::Min(MaxStamina, Stamina + StaminaRecoveryRate * DeltaSeconds);
 	}
 
-	if (GEngine)
+	if (GEngine && IsLocallyControlled())
 	{
 		GEngine->AddOnScreenDebugMessage(
 			1,
 			0.0f,
 			FColor::Cyan,
 			FString::Printf(TEXT("Stamina: %.0f / %.0f"), Stamina, MaxStamina));
+		GEngine->AddOnScreenDebugMessage(3, 0.0f, FColor(255, 187, 98),
+			FString::Printf(TEXT("F  Torch %s   |   Fuel %d%%"), bTorchLit ? TEXT("ON") : TEXT("OFF"),
+				FMath::CeilToInt(100.0f * TorchFuel / MaxTorchFuel)));
+		const AHomeworkFire* Fire = AHomeworkFire::FindSafeZone(*GetWorld(), GetActorLocation());
+		if (Fire)
+		{
+			GEngine->AddOnScreenDebugMessage(4, 0.0f, FColor(255, 215, 150),
+				Fire->CanRefillAt(*this) ? TEXT("SAFE ZONE   |   E  Refill torch") : TEXT("SAFE ZONE"));
+		}
 	}
 }
 
@@ -160,6 +223,10 @@ void AThirdPersonGameCharacter::SetupPlayerInputComponent(UInputComponent* Playe
 		{
 			EnhancedInputComponent->BindAction(InteractionAction, ETriggerEvent::Started, this, &AThirdPersonGameCharacter::Interact);
 		}
+		if (TorchAction)
+		{
+			EnhancedInputComponent->BindAction(TorchAction, ETriggerEvent::Started, this, &AThirdPersonGameCharacter::ToggleTorch);
+		}
 	}
 	else
 	{
@@ -184,7 +251,49 @@ void AThirdPersonGameCharacter::StopSprint()
 
 void AThirdPersonGameCharacter::Interact()
 {
+	OnInteractionTriggered.AddUniqueDynamic(this, &AThirdPersonGameCharacter::RefillTorch);
 	OnInteractionTriggered.Broadcast();
+}
+
+void AThirdPersonGameCharacter::ToggleTorch()
+{
+	bTorchLit = !bTorchLit && TorchFuel > 0.0f;
+	UpdateTorchVisuals();
+}
+
+void AThirdPersonGameCharacter::UpdateTorchVisuals()
+{
+	const float FuelFraction = TorchFuel / MaxTorchFuel;
+	TorchLight->SetVisibility(bTorchLit);
+	TorchLight->SetIntensity(FMath::Lerp(460.0f, 2700.0f, FuelFraction));
+	TorchLight->SetAttenuationRadius(FMath::Lerp(275.0f, 660.0f, FuelFraction));
+	if (TorchMaterial)
+	{
+		TorchMaterial->SetScalarParameterValue(TEXT("Glow"), bTorchLit ? FMath::Lerp(1.1f, 7.0f, FuelFraction) : 0.0f);
+	}
+}
+
+bool AThirdPersonGameCharacter::IsTorchLighting(const AActor& Target) const
+{
+	const FVector Source = TorchLight->GetComponentLocation();
+	const FVector Torso = Target.GetActorLocation() + FVector(0, 0, 22);
+	if (!bTorchLit || FVector::DistSquared(Source, Torso) > FMath::Square(TorchLight->AttenuationRadius))
+	{
+		return false;
+	}
+	FCollisionQueryParams Query(SCENE_QUERY_STAT(HomeworkTorchLineOfSight), false, this);
+	Query.AddIgnoredActor(&Target);
+	return !GetWorld()->LineTraceTestByChannel(Source, Torso, ECC_Visibility, Query);
+}
+
+void AThirdPersonGameCharacter::RefillTorch()
+{
+	const AHomeworkFire* Fire = AHomeworkFire::FindSafeZone(*GetWorld(), GetActorLocation());
+	if (Fire && Fire->CanRefillAt(*this))
+	{
+		TorchFuel = MaxTorchFuel;
+		UpdateTorchVisuals();
+	}
 }
 
 void AThirdPersonGameCharacter::SetSprinting(bool bNewIsSprinting)

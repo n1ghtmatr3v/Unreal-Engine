@@ -11,6 +11,9 @@ class USpringArmComponent;
 class UCameraComponent;
 class UInputAction;
 class UInputMappingContext;
+class UMaterialInstanceDynamic;
+class UPointLightComponent;
+class UStaticMeshComponent;
 struct FInputActionValue;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
@@ -163,5 +166,34 @@ public:
 
 	/** Returns FollowCamera subobject **/
 	FORCEINLINE class UCameraComponent* GetFollowCamera() const { return FollowCamera; }
+
+	/** Tests the current torch radius and whether solid level geometry interrupts the light. */
+	bool IsTorchLighting(const AActor& Target) const;
+
+private:
+	UPROPERTY(VisibleAnywhere, Category="Torch")
+	TObjectPtr<UStaticMeshComponent> TorchHandle;
+
+	UPROPERTY(VisibleAnywhere, Category="Torch")
+	TObjectPtr<UStaticMeshComponent> TorchFlame;
+
+	UPROPERTY(VisibleAnywhere, Category="Torch")
+	TObjectPtr<UPointLightComponent> TorchLight;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> TorchMaterial;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> TorchAction;
+
+	static constexpr float MaxTorchFuel = 35.0f;
+	float TorchFuel = MaxTorchFuel;
+	bool bTorchLit = false;
+
+	void ToggleTorch();
+	void UpdateTorchVisuals();
+
+	UFUNCTION()
+	void RefillTorch();
 };
 

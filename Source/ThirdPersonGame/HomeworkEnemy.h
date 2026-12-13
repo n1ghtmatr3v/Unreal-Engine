@@ -12,6 +12,8 @@
 
 class UAIPerceptionComponent;
 class UBehaviorTree;
+class UMaterialInterface;
+class UMaterialInstanceDynamic;
 
 UCLASS()
 class AHomeworkEnemy : public ACharacter
@@ -20,6 +22,25 @@ class AHomeworkEnemy : public ACharacter
 
 public:
     AHomeworkEnemy();
+    void ReceiveTorchLight(float Elapsed);
+    bool IsBanished() const { return Health <= 0.0f; }
+
+protected:
+    virtual void BeginPlay() override;
+    virtual void Tick(float DeltaSeconds) override;
+
+private:
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> GhostMaterial;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> GhostVisual;
+
+    static constexpr float MaxHealth = 100.0f;
+    static constexpr float DissolveDuration = 1.65f;
+    float Health = MaxHealth;
+    float DamageFlash = 0.0f;
+    float DissolveTime = 0.0f;
 };
 
 UCLASS()
@@ -79,14 +100,14 @@ class UHomeworkBTPoint : public UBTTaskNode
 
 public:
     UHomeworkBTPoint(const FObjectInitializer& ObjectInitializer);
-    void Configure(bool bInInvestigate);
+    void Configure(int32 InState);
 
 protected:
     virtual EBTNodeResult::Type ExecuteTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory) override;
 
 private:
     UPROPERTY()
-    bool bInvestigate = false;
+    int32 BranchState = 0;
 };
 
 UCLASS()

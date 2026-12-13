@@ -1,17 +1,28 @@
 #include "HomeworkArena.h"
 #include "HomeworkEnemy.h"
+#include "HomeworkFire.h"
 #include "CollisionQueryParams.h"
 #include "Components/BoxComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SceneComponent.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Components/ExponentialHeightFogComponent.h"
+#include "Components/SkyAtmosphereComponent.h"
+#include "Components/SkyLightComponent.h"
+#include "Components/VolumetricCloudComponent.h"
 #include "Elements/PCGCreatePoints.h"
 #include "Elements/PCGStaticMeshSpawner.h"
 #include "Elements/PCGTransformPoints.h"
 #include "Engine/CollisionProfile.h"
+#include "Engine/DirectionalLight.h"
+#include "Engine/ExponentialHeightFog.h"
+#include "Engine/PostProcessVolume.h"
+#include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerStart.h"
+#include "Materials/Material.h"
 #include "MeshSelectors/PCGMeshSelectorWeighted.h"
 #include "NavMesh/NavMeshBoundsVolume.h"
 #include "NavigationSystem.h"
@@ -22,6 +33,7 @@
 #include "PCGPin.h"
 #include "PCGPoint.h"
 #include "UObject/ConstructorHelpers.h"
+#include "UObject/UObjectIterator.h"
 
 namespace
 {
@@ -60,6 +72,8 @@ AHomeworkArena::AHomeworkArena()
 void AHomeworkArena::BeginPlay()
 {
     Super::BeginPlay();
+    SetUpNight();
+    PlaceFires();
     if (ANavMeshBoundsVolume* Bounds = GetWorld()->SpawnActor<ANavMeshBoundsVolume>(GetActorLocation(), FRotator::ZeroRotator))
     {
         UBoxComponent* Box = NewObject<UBoxComponent>(Bounds, TEXT("NavigationRegion"));
@@ -77,6 +91,146 @@ void AHomeworkArena::BeginPlay()
         }
     }
     GetWorldTimerManager().SetTimer(EnemyTimer, this, &AHomeworkArena::TrySpawnEnemy, 0.25f, true);
+}
+
+void AHomeworkArena::SetUpNight()
+{
+    for (TActorIterator<ADirectionalLight> Moon(GetWorld()); Moon; ++Moon)
+    {
+        UDirectionalLightComponent* Component = CastChecked<UDirectionalLightComponent>(Moon->GetLightComponent());
+        Moon->SetActorRotation(FRotator(-23.0, -138.0, 0.0));
+        Component->SetAtmosphereSunLight(false);
+        Component->SetLightColor(FLinearColor(0.20f, 0.34f, 0.68f));
+        Component->SetIntensity(0.22f);
+    }
+    for (TActorIterator<ASkyLight> Sky(GetWorld()); Sky; ++Sky)
+    {
+        Sky->GetLightComponent()->SetRealTimeCapture(false);
+        Sky->GetLightComponent()->SetIntensity(0.027f);
+    }
+    for (TObjectIterator<USkyAtmosphereComponent> Atmosphere; Atmosphere; ++Atmosphere)
+    {
+        if (Atmosphere->GetWorld() == GetWorld())
+        {
+            Atmosphere->SetVisibility(false);
+        }
+    }
+    for (TObjectIterator<UVolumetricCloudComponent> Cloud; Cloud; ++Cloud)
+    {
+        if (Cloud->GetWorld() == GetWorld())
+        {
+            Cloud->SetVisibility(false);
+        }
+    }
+    for (TObjectIterator<UStaticMeshComponent> Mesh; Mesh; ++Mesh)
+    {
+        if (Mesh->GetWorld() != GetWorld())
+        {
+            continue;
+        }
+        for (UMaterialInterface* Material : Mesh->GetMaterials())
+        {
+            if (Material && Material->GetMaterial()->bIsSky)
+            {
+                Mesh->SetVisibility(false);
+                break;
+            }
+        }
+    }
+
+    AExponentialHeightFog* Fog = nullptr;
+    for (TActorIterator<AExponentialHeightFog> It(GetWorld()); It; ++It)
+    {
+        Fog = *It;
+        break;
+    }
+    if (!Fog)
+    {
+        Fog = GetWorld()->SpawnActor<AExponentialHeightFog>(GetActorLocation(), FRotator::ZeroRotator);
+    }
+    if (Fog)
+    {
+        UExponentialHeightFogComponent* Component = Fog->GetComponent();
+        Component->SetFogDensity(0.026f);
+        Component->SetFogHeightFalloff(0.28f);
+        Component->SetFogInscatteringColor(FLinearColor(0.009f, 0.017f, 0.037f));
+        Component->SetDirectionalInscatteringColor(FLinearColor(0.015f, 0.025f, 0.055f));
+        Component->SetStartDistance(240.0f);
+    }
+
+    if (APostProcessVolume* Exposure = GetWorld()->SpawnActor<APostProcessVolume>())
+    {
+        Exposure->bUnbound = true;
+        Exposure->Priority = 100.0f;
+        Exposure->Settings.bOverride_AutoExposureMinBrightness = true;
+        Exposure->Settings.bOverride_AutoExposureMaxBrightness = true;
+        Exposure->Settings.AutoExposureMinBrightness = 0.0f;
+        Exposure->Settings.AutoExposureMaxBrightness = 0.0f;
+        Exposure->Settings.bOverride_AutoExposureBias = true;
+        Exposure->Settings.AutoExposureBias = 0.0f;
+    }
+}
+
+void AHomeworkArena::PlaceFires()
+{
+    struct FFirePlacement
+    {
+        FVector Offset;
+        FLinearColor Color;
+    };
+    const FFirePlacement Placements[] = {
+        {FVector(750, -650, 0), FLinearColor(1.0f, 0.32f, 0.065f)},
+        {FVector(-920, 680, 0), FLinearColor(1.0f, 0.51f, 0.17f)},
+        {FVector(830, 840, 0), FLinearColor(1.0f, 0.23f, 0.085f)}
+    };
+    const FVector Adjustments[] = {FVector::ZeroVector, FVector(300, 0, 0), FVector(0, -300, 0),
+        FVector(-300, 0, 0), FVector(0, 300, 0), FVector(-360, -280, 0), FVector(360, 280, 0),
+        FVector(-500, 300, 0), FVector(500, -300, 0)};
+    const double Corner = AHomeworkFire::ZoneHalfWidth;
+    const FVector Corners[] = {FVector(Corner, Corner, 0), FVector(Corner, -Corner, 0),
+        FVector(-Corner, Corner, 0), FVector(-Corner, -Corner, 0)};
+    const FCollisionQueryParams Query(SCENE_QUERY_STAT(HomeworkFirePlacement), false, this);
+    for (const FFirePlacement& Placement : Placements)
+    {
+        for (const FVector& Adjustment : Adjustments)
+        {
+            const FVector Candidate = GetActorLocation() + Placement.Offset + Adjustment;
+            FHitResult Ground;
+            if (FVector::DistSquared2D(Candidate, GetActorLocation()) < FMath::Square(330.0) ||
+                AHomeworkFire::FindSafeZone(*GetWorld(), Candidate, 310.0) ||
+                !GetWorld()->LineTraceSingleByChannel(Ground, Candidate + FVector(0, 0, 60), Candidate - FVector(0, 0, 650), ECC_Visibility, Query) ||
+                Ground.ImpactNormal.Z < 0.93)
+            {
+                continue;
+            }
+            const FVector Floor = Ground.ImpactPoint;
+            bool bFlat = true;
+            for (const FVector& Offset : Corners)
+            {
+                FHitResult CornerHit;
+                const FVector Sample = Floor + Offset;
+                if (!GetWorld()->LineTraceSingleByChannel(CornerHit, Sample + FVector(0, 0, 28), Sample - FVector(0, 0, 14), ECC_Visibility, Query)
+                    || FMath::Abs(CornerHit.ImpactPoint.Z - Floor.Z) > 8.0)
+                {
+                    bFlat = false;
+                    break;
+                }
+            }
+            if (!bFlat || GetWorld()->OverlapBlockingTestByChannel(Floor + FVector(0, 0, 76), FQuat::Identity,
+                ECC_Pawn, FCollisionShape::MakeBox(FVector(Corner - 5, Corner - 5, 65)), Query))
+            {
+                continue;
+            }
+            const FTransform Transform(Floor + FVector(0, 0, 2));
+            if (AHomeworkFire* Fire = GetWorld()->SpawnActorDeferred<AHomeworkFire>(
+                AHomeworkFire::StaticClass(), Transform, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn))
+            {
+                Fire->SetFireColor(Placement.Color);
+                Fire->FinishSpawning(Transform);
+                break;
+            }
+        }
+    }
 }
 
 bool AHomeworkArena::GenerateProps()
@@ -121,7 +275,8 @@ bool AHomeworkArena::GenerateProps()
             const double Width = Random.FRandRange(0.9f, 1.3f);
             const double Height = Random.FRandRange(1.7f, 2.5f);
             const FVector Center = Hit.ImpactPoint + FVector(0, 0, 50.0 * Height);
-            if (GetWorld()->OverlapBlockingTestByChannel(Center + FVector(0, 0, 8), FQuat::Identity, ECC_Pawn,
+            if (AHomeworkFire::FindSafeZone(*GetWorld(), Center, 155.0) ||
+                GetWorld()->OverlapBlockingTestByChannel(Center + FVector(0, 0, 8), FQuat::Identity, ECC_Pawn,
                 FCollisionShape::MakeBox(FVector(115.0, 115.0, 50.0 * Height)), Query))
             {
                 continue;
@@ -194,7 +349,7 @@ void AHomeworkArena::TrySpawnEnemy()
         GetWorldTimerManager().ClearTimer(EnemyTimer);
         if (bPropsReady)
         {
-            UE_LOG(LogTemp, Warning, TEXT("HW2: generated props, but no usable enemy spawn point on the NavMesh"));
+            UE_LOG(LogTemp, Warning, TEXT("HW3: spawned %d of 2 ghosts on the NavMesh"), GhostCount);
         }
         else
         {
@@ -229,8 +384,10 @@ void AHomeworkArena::TrySpawnEnemy()
     for (int32 Try = 0; Try < 12; ++Try)
     {
         FNavLocation Point;
-        if (!Navigation->GetRandomReachablePointInRadius(OriginOnNav.Location, 1150.0f, Point) ||
-            FVector::DistSquared2D(OriginOnNav.Location, Point.Location) < FMath::Square(550.0))
+        if (!Navigation->GetRandomReachablePointInRadius(OriginOnNav.Location, GhostCount ? 1530.0f : 1120.0f, Point) ||
+            FVector::DistSquared2D(OriginOnNav.Location, Point.Location) < FMath::Square(550.0) ||
+            (GhostCount && FVector::DistSquared2D(FirstGhostSpawn, Point.Location) < FMath::Square(700.0)) ||
+            AHomeworkFire::FindSafeZone(*GetWorld(), Point.Location, 70.0))
         {
             continue;
         }
@@ -238,7 +395,14 @@ void AHomeworkArena::TrySpawnEnemy()
         Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButDontSpawnIfColliding;
         if (GetWorld()->SpawnActor<AHomeworkEnemy>(Point.Location + FVector(0, 0, 100), FRotator::ZeroRotator, Spawn))
         {
-            GetWorldTimerManager().ClearTimer(EnemyTimer);
+            if (++GhostCount == 2)
+            {
+                GetWorldTimerManager().ClearTimer(EnemyTimer);
+            }
+            else
+            {
+                FirstGhostSpawn = Point.Location;
+            }
             return;
         }
     }

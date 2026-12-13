@@ -36,10 +36,14 @@ private:
 
     FTimerHandle EnemyTimer;
     int32 SpawnChecks = 0;
+    int32 GhostCount = 0;
+    FVector FirstGhostSpawn = FVector::ZeroVector;
     bool bPropsRequested = false;
     bool bPropsReady = false;
 
     bool GenerateProps();
+    void SetUpNight();
+    void PlaceFires();
     void TrySpawnEnemy();
 };
 
